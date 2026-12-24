@@ -2,6 +2,7 @@ var builder = WebApplication.CreateBuilder(args);
 
 // Add services to the container
 builder.Services.AddControllers();
+builder.Services.AddSingleton<Backend.Services.BakeryService>();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
@@ -109,6 +110,7 @@ var app = builder.Build();
 // This ensures it catches all exceptions in the pipeline
 app.UseMiddleware<Backend.Middleware.GlobalExceptionHandlerMiddleware>();
 app.UseMiddleware<Backend.Middleware.ReadOnlyDatabaseMiddleware>();
+app.UseMiddleware<Backend.Middleware.DatabaseRestingMiddleware>();
 
 // Enable Swagger in all environments (including production)
 app.UseSwagger();

@@ -136,6 +136,69 @@ public class BakeryService
         return true;
     }
 
+    /// <summary>
+    /// Practice race: resets 2 loaves in a separate stock row, then sends all buyers' reserve calls at the same moment.
+    /// </summary>
+    public async Task<RaceResult> FireTogetherAsync(int buyers, int loaves)
+    {
+        await using (var conn = await OpenAsync())
+        {
+            await using (var clear = new NpgsqlCommand("DELETE FROM public.dawn_race_reservations", conn))
+                await clear.ExecuteNonQueryAsync();
+
+            await using var stock = new NpgsqlCommand(@"
+                INSERT INTO public.dawn_race_stock (id, loaves_left) VALUES (1, @loaves)
+                ON CONFLICT (id) DO UPDATE SET loaves_left = EXCLUDED.loaves_left", conn);
+            stock.Parameters.AddWithValue("loaves", loaves);
+            await stock.ExecuteNonQueryAsync();
+        }
+
+        var answers = await Task.WhenAll(Enumerable.Range(1, buyers).Select(async i =>
+        {
+            var name = $"Buyer {i}";
+            return new RaceAnswer(name, await RaceReserveAsync(name));
+        }));
+
+        await using var state = await OpenAsync();
+        await using var reservationsCmd = new NpgsqlCommand(@"
+            SELECT customer_name, reserved_at FROM public.dawn_race_reservations ORDER BY id", state);
+        var reservations = new List<RaceReservation>();
+        await using (var reader = await reservationsCmd.ExecuteReaderAsync())
+            while (await reader.ReadAsync())
+                reservations.Add(new RaceReservation(reader.GetString(0), reader.GetDateTime(1)));
+
+        await using var leftCmd = new NpgsqlCommand("SELECT loaves_left FROM public.dawn_race_stock WHERE id = 1", state);
+        var loavesLeft = (int)(await leftCmd.ExecuteScalarAsync())!;
+
+        return new RaceResult(answers.ToList(), reservations, loavesLeft);
+    }
+
+    /// <summary>The plain first version: read the loaves left, wait 200 ms (a stand-in for a payment check), then write.</summary>
+    private async Task<string> RaceReserveAsync(string customerName)
+    {
+        await using var conn = await OpenAsync();
+
+        await using var read = new NpgsqlCommand("SELECT loaves_left FROM public.dawn_race_stock WHERE id = 1", conn);
+        var loavesLeft = (int)(await read.ExecuteScalarAsync())!;
+        if (loavesLeft <= 0) return "Sold out";
+
+        await Task.Delay(200);
+
+        await using (var write = new NpgsqlCommand("UPDATE public.dawn_race_stock SET loaves_left = @left WHERE id = 1", conn))
+        {
+            write.Parameters.AddWithValue("left", loavesLeft - 1);
+            await write.ExecuteNonQueryAsync();
+        }
+
+        await using (var insert = new NpgsqlCommand("INSERT INTO public.dawn_race_reservations (customer_name) VALUES (@name)", conn))
+        {
+            insert.Parameters.AddWithValue("name", customerName);
+            await insert.ExecuteNonQueryAsync();
+        }
+
+        return "Reserved";
+    }
+
     private async Task<NpgsqlConnection> OpenAsync()
     {
         var conn = new NpgsqlConnection(_connectionString);
@@ -163,6 +226,15 @@ public class BakeryService
                     id SERIAL PRIMARY KEY,
                     loaf_id INT NOT NULL UNIQUE REFERENCES public.dawn_loaves(id),
                     bake_date DATE NOT NULL,
+                    customer_name TEXT NOT NULL,
+                    reserved_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                );
+                CREATE TABLE IF NOT EXISTS public.dawn_race_stock (
+                    id INT PRIMARY KEY,
+                    loaves_left INT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS public.dawn_race_reservations (
+                    id SERIAL PRIMARY KEY,
                     customer_name TEXT NOT NULL,
                     reserved_at TIMESTAMPTZ NOT NULL DEFAULT now()
                 );", conn);

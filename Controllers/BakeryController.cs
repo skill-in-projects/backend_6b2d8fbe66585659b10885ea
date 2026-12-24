@@ -81,6 +81,13 @@ public class BakeryController : ControllerBase
             : Conflict(new { error = "Today's loaves are already online." });
     }
 
+    // POST: api/bakery/baker/race
+    [HttpPost("baker/race")]
+    public async Task<IActionResult> FireTogether()
+    {
+        return Ok(await _bakery.FireTogetherAsync(buyers: 50, loaves: 2));
+    }
+
     private static string? CleanName(string? name)
     {
         var trimmed = name?.Trim();
